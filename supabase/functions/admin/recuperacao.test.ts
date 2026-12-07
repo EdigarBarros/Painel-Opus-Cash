@@ -19,8 +19,8 @@ try {
 }
 assert.ok(atender)
 
-function acao(acao: string, id = cliente.id, aal = 'aal2', usuario = operador, campos: Record<string, unknown> = {}, amr?: unknown) {
-  const corpo = btoa(JSON.stringify({ sub: usuario.id, aal, ...(amr ? { amr } : {}) })).replace(/=+$/, '')
+function acao(acao: string, id = cliente.id, aal = 'aal2', usuario = operador, campos: Record<string, unknown> = {}, amr?: unknown, clientId?: string) {
+  const corpo = btoa(JSON.stringify({ sub: usuario.id, aal, ...(amr ? { amr } : {}), ...(clientId ? { client_id: clientId } : {}) })).replace(/=+$/, '')
   return atender!(new Request('https://funcoes-de-teste.example/admin', {
     method: 'POST',
     headers: { Authorization: `Bearer eyJhbGciOiJIUzI1NiJ9.${corpo}.assinatura-de-teste` },
@@ -151,5 +151,39 @@ Deno.test('senha digitada há mais de 7 dias pede o login de novo', async () => 
     assert.equal(velha.status, 401)
     const nova = await acao('eu', cliente.id, 'aal2', operador, {}, [{ method: 'totp', timestamp: agora }, { method: 'password', timestamp: agora - 6 * 86400 }])
     assert.equal(nova.status, 200)
+  } finally { mock.restaurar() }
+})
+
+// Pedido de uma IA (MCP do OpusCash): o token do OAuth traz client_id
+const IA = '20000000-0000-4000-8000-000000000009'
+const pelaIA = (tipo: string, campos: Record<string, unknown> = {}) => acao(tipo, cliente.id, 'aal2', operador, campos, undefined, IA)
+
+Deno.test('pela IA, o que é grave ou irreversível fica só no painel', async () => {
+  const mock = simularAuth()
+  try {
+    for (const tipo of ['excluir', 'bloquear', 'desbloquear', 'encerrar_sessoes', 'stripe_acao', 'novidade_publicar', 'novidade_salvar']) {
+      const resp = await pelaIA(tipo, { motivo: 'pedido da IA' })
+      assert.equal(resp.status, 403, tipo)
+    }
+    for (const campos of [{ tipo: 'vitalicio' }, { tipo: 'revogar' }, { tipo: 'ate', ate: '2099-01-01' }, { tipo: 'dias', dias: 40 },
+      { tipo: 'dias', dias: 10, pagamento: { valor: 1 } }]) {
+      assert.equal((await pelaIA('acesso', { ...campos, motivo: 'pedido da IA' })).status, 403, JSON.stringify(campos))
+    }
+    // continua pedindo o código do celular
+    assert.equal((await acao('senha_email', cliente.id, 'aal1', operador, {}, undefined, IA)).status, 403)
+    assert.deepEqual(mock.eventos, [])
+  } finally { mock.restaurar() }
+})
+
+Deno.test('pela IA, a ação permitida fica no registro com o app de IA', async () => {
+  const mock = simularAuth()
+  try {
+    assert.equal((await pelaIA('senha_email')).status, 200)
+    const registro = mock.eventos.find((e) => e.tipo === 'auditoria')!.corpo as { depois: { via_ia?: string } }
+    assert.equal(registro.depois.via_ia, IA)
+    // feito no painel, o registro não muda
+    mock.eventos.length = 0
+    assert.equal((await acao('senha_email')).status, 200)
+    assert.equal((mock.eventos.find((e) => e.tipo === 'auditoria')!.corpo as { depois: unknown }).depois, null)
   } finally { mock.restaurar() }
 })

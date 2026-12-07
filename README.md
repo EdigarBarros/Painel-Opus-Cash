@@ -18,6 +18,12 @@ Usa o **mesmo projeto Supabase do OpusCash** (`jyadqrepdueiiyskexmq`). Não tem 
 5. O suporte pode reenviar a recuperação ou a confirmação para o e-mail cadastrado da pessoa. A equipe não recebe o link, não confirma endereços manualmente e não troca o e-mail da conta pelo painel.
 6. A sessão fica na aba e é encerrada ao sair. Com "Manter conectado por 7 dias" (tela de entrar), fica no aparelho por no máximo 7 dias desde a senha; a função `admin` também recusa senha digitada há mais de 7 dias. O código do celular é pedido em todo login. O painel usa `noindex` e `robots.txt`.
 
+7. **IAs (MCP do OpusCash):** um administrador pode usar o painel por uma IA (Claude, ChatGPT...) conectada ao OpusCash
+   (veja "Conectar IAs" no README do OpusCash). O pedido chega aqui com o token do OAuth (traz `client_id`) e passa pelas
+   mesmas conferências. Além disso, pela IA só valem as ações de `ACOES_DA_IA` em `supabase/functions/admin/index.ts`
+   (leituras, suporte, anotar, erros, e-mails de senha/confirmação e até 31 dias de acesso ou de teste); o registro guarda
+   `via_ia` com o app de IA (no acesso, o motivo começa com "[pela IA]").
+
 ## O que cada tela faz
 
 - **Início:** saudação, busca rápida de conta e atualização sozinha a cada 5 minutos. Quatro números com variação contra

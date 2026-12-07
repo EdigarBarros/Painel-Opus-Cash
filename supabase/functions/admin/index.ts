@@ -55,6 +55,25 @@ function senhaVencida(token: string): boolean {
   return Date.now() / 1000 - Math.max(...quando) > PRAZO_DA_SENHA
 }
 
+/**
+ * Pedido de uma IA conectada pelo MCP do OpusCash (função `mcp` do OpusCash). O token vem do OAuth do Supabase e traz o
+ * client_id do app de IA. A IA lê textos escritos pelas pessoas (pedidos de suporte, erros) e pode ser enganada por eles,
+ * então só faz o que está aqui: leituras e ações pequenas e reversíveis. Excluir conta, Stripe (cancelar, reembolsar),
+ * bloquear, desconectar aparelhos, vitalício, tirar acesso e novidades continuam só no painel.
+ */
+function appDeIA(token: string): string | null {
+  const c = conteudoDoToken(token).client_id
+  return typeof c === 'string' && c ? c : null
+}
+const ACOES_DA_IA = new Set(['resumo', 'buscar', 'ficha', 'uso', 'stripe', 'online', 'uso_geral', 'suporte_contagem', 'suporte_lista',
+  'suporte_ticket', 'suporte_responder', 'suporte_status', 'erros', 'erro_detalhe', 'erro_resolver', 'registro', 'anotar', 'acesso',
+  'senha_email', 'reenviar_confirmacao'])
+/** Pela IA, "acesso" só libera dias (até 31) ou estende o teste. */
+function acessoPermitidoAIA(p: Record<string, unknown>) {
+  return (p.tipo === 'dias' || p.tipo === 'teste') && Number.isInteger(p.dias) && (p.dias as number) >= 1 && (p.dias as number) <= 31
+    && !p.pagamento
+}
+
 const texto = (v: unknown, max = 500) => (typeof v === 'string' ? v.trim().slice(0, max) : '')
 const uuid = (v: unknown) => {
   const s = texto(v, 40)
@@ -67,14 +86,19 @@ const motivoObrigatorio = (v: unknown) => {
   return m
 }
 
-type Admin = { id: string; email: string; tentativa?: string }
+/** `via`: o app de IA (client_id do OAuth) quando o pedido veio pelo MCP do OpusCash. */
+type Admin = { id: string; email: string; tentativa?: string; via?: string }
+
+/** Pedido pela IA: o registro ganha `via_ia` (o app de IA), sem mudar o formato de quando é feito no painel. */
+const comIA = (admin: Admin, depois: unknown) =>
+  !admin.via ? depois : depois && typeof depois === 'object' && !Array.isArray(depois) ? { ...depois, via_ia: admin.via } : { resultado: depois, via_ia: admin.via }
 
 async function registrar(db: SupabaseClient, admin: Admin, acao: string, alvo: { id?: string; email?: string } | null,
   motivo?: string | null, antes?: unknown, depois?: unknown) {
   const { error } = await db.from('adm_registro').insert({
     admin_id: admin.id, admin_email: admin.email, acao, alvo_id: alvo?.id ?? null, alvo_email: alvo?.email ?? null,
     motivo: motivo || null, antes: antes ?? null,
-    depois: admin.tentativa ? { tentativa: admin.tentativa, resultado: depois ?? null } : depois ?? null,
+    depois: comIA(admin, admin.tentativa ? { tentativa: admin.tentativa, resultado: depois ?? null } : depois ?? null),
   })
   if (error) throw new Error(`não foi possível registrar a ação: ${error.message}`)
 }
@@ -524,7 +548,9 @@ async function executar(acao: string, p: Record<string, unknown>, db: SupabaseCl
       const pagamento = p.pagamento && typeof p.pagamento === 'object' ? p.pagamento as Record<string, unknown> : null
       const { data, error } = await db.rpc('adm_mudar_acesso', {
         p_admin: admin.id, p_alvo: uuid(p.id), p_acao: texto(p.tipo, 20), p_dias: Number.isInteger(p.dias) ? p.dias : null,
-        p_ate: typeof p.ate === 'string' ? p.ate : null, p_motivo: motivoObrigatorio(p.motivo),
+        p_ate: typeof p.ate === 'string' ? p.ate : null,
+        // o registro desta ação é gravado pelo próprio banco: a marca de IA vai no motivo
+        p_motivo: admin.via ? `[pela IA] ${motivoObrigatorio(p.motivo)}` : motivoObrigatorio(p.motivo),
         p_pagamento: pagamento ? {
           valor: Math.round(Number(pagamento.valor)), forma: texto(pagamento.forma, 20) || 'pix',
           pago_em: texto(pagamento.pago_em, 10) || undefined, observacao: texto(pagamento.observacao) || undefined,
@@ -681,7 +707,12 @@ Deno.serve(async (req) => {
     if (!adm) return responder({ erro: 'Esta conta não é de administrador.' }, 403)
     if (nivel !== 'aal2') return responder({ erro: 'Confirme o código do celular.', precisa_codigo: true }, 403)
 
-    const resultado = await executar(acao, corpo ?? {}, db, publico, { id: user.id, email: adm.email })
+    const via = appDeIA(token)
+    if (via && (!ACOES_DA_IA.has(acao) || (acao === 'acesso' && !acessoPermitidoAIA(corpo ?? {})))) {
+      return responder({ erro: 'Esta ação só pode ser feita no painel, não por uma IA.' }, 403)
+    }
+
+    const resultado = await executar(acao, corpo ?? {}, db, publico, { id: user.id, email: adm.email, ...(via ? { via } : {}) })
     return responder({ ok: true, dados: resultado })
   } catch (e) {
     if (e instanceof Recusa) return responder({ erro: e.message }, e.status)
